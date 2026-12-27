@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_bg">#FF161C26</color>
+    <color name="accent">#FFFFB300</color>
+    <color name="text_primary">#FFFFFFFF</color>
+    <color name="text_secondary">#FFB0B6C0</color>
+    <color name="text_muted">#FF8A93A0</color>
+    <color name="panel_bg">#E612151B</color>
+    <color name="dim">#99000000</color>
+</resources>
