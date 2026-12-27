@@ -223,6 +223,7 @@
         android:visibility="gone">
 
         <TextView
+            android:id="@+id/sliderLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="音量"
@@ -309,6 +310,24 @@
                 android:text="央视 · 18 个频道"
                 android:textColor="@color/text_muted"
                 android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/panelSettingsButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:background="@drawable/bg_tab_inactive"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingStart="12dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="5dp"
+                android:text="设置"
+                android:textColor="#FFB0B6C0"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout
@@ -368,6 +387,7 @@
             android:scrollbars="none" />
 
         <TextView
+            android:id="@+id/panelHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center"
@@ -402,7 +422,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="设置 · 直播源"
+                android:text="设置"
                 android:textColor="@color/text_primary"
                 android:textSize="23sp"
                 android:textStyle="bold" />
@@ -432,6 +452,7 @@
             </ScrollView>
 
             <TextView
+                android:id="@+id/settingsHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"

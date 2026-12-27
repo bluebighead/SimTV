@@ -109,6 +109,14 @@ class ChannelRepository(context: Context) {
             prefs.edit().putString(KEY_LAST_CHANNEL, value).apply()
         }
 
+    /** 用户选择的清晰度档位（720 / 1080 / 2160），非法值回退到 1080p。 */
+    var quality: Int
+        get() = prefs.getInt(KEY_QUALITY, Quality.Q1080)
+            .let { if (it in Quality.SELECTABLE) it else Quality.Q1080 }
+        set(value) {
+            prefs.edit().putInt(KEY_QUALITY, if (value in Quality.SELECTABLE) value else Quality.Q1080).apply()
+        }
+
     // ---------- 频道缓存 ----------
 
     private fun cacheFile(sourceId: String): File {
@@ -146,13 +154,19 @@ class ChannelRepository(context: Context) {
                 val ua = o.getJSONArray("urls")
                 val urls = (0 until ua.length()).map { ua.getString(it) }
                 if (urls.isEmpty()) continue
+                val qa = o.optJSONArray("qualities")
+                val qualities = urls.indices.map { i ->
+                    val saved = qa?.optInt(i, Quality.UNKNOWN) ?: Quality.UNKNOWN
+                    if (saved != Quality.UNKNOWN) saved else Quality.fromUrl(urls[i])
+                }
                 list.add(
                     Channel(
                         number = o.getInt("number"),
                         name = o.getString("name"),
                         group = o.getString("group"),
                         urls = urls,
-                        logo = o.optString("logo").takeIf { it.isNotEmpty() }
+                        logo = o.optString("logo").takeIf { it.isNotEmpty() },
+                        qualities = qualities
                     )
                 )
             }
@@ -175,6 +189,7 @@ class ChannelRepository(context: Context) {
                     put("name", c.name)
                     put("group", c.group)
                     put("urls", JSONArray(c.urls))
+                    put("qualities", JSONArray(c.urls.indices.map { c.qualityAt(it) }))
                     c.logo?.let { put("logo", it) }
                 })
             }
@@ -319,9 +334,21 @@ class ChannelRepository(context: Context) {
             if (!line.startsWith("#EXTINF", ignoreCase = true)) return@joinToString line
             val sep = line.lastIndexOf(',')
             if (sep <= 0) return@joinToString line
-            val canonical = canonicalCctvName(line.substring(sep + 1)) ?: return@joinToString line
-            line.substring(0, sep + 1) + canonical
+            val rawName = line.substring(sep + 1)
+            val canonical = canonicalCctvName(rawName) ?: return@joinToString line
+            line.substring(0, sep + 1) + canonical + preservedQualitySuffix(rawName)
         }
+
+    /** 规范化频道名时保留原有的清晰度后缀，如 "(1080p)" / " HD"，供清晰度匹配使用。 */
+    private fun preservedQualitySuffix(rawName: String): String {
+        val trimmed = rawName.trim()
+        val cleaned = M3uParser.cleanName(trimmed)
+        return if (cleaned.isNotEmpty() && trimmed.startsWith(cleaned)) {
+            trimmed.removePrefix(cleaned)
+        } else {
+            ""
+        }
+    }
 
     private fun canonicalCctvName(rawName: String): String? {
         val m = cctvGenericName.matchEntire(M3uParser.cleanName(rawName)) ?: return null
@@ -457,6 +484,7 @@ class ChannelRepository(context: Context) {
         private const val KEY_CUSTOM_SOURCES = "custom_sources"
         private const val KEY_CURRENT_SOURCE = "current_source"
         private const val KEY_LAST_CHANNEL = "last_channel"
+        private const val KEY_QUALITY = "quality"
 
         private const val ASSET_CCTV_PRIORITY = "cctv_priority.m3u"
         private const val ASSET_SATELLITE_PRIORITY = "satellite_priority.m3u"

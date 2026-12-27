@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
@@ -19,6 +20,7 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -31,6 +33,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -41,6 +44,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.simtv.app.data.ChannelRepository
 import com.simtv.app.data.ChannelRepository.Source
 import com.simtv.app.data.M3uParser
+import com.simtv.app.data.Quality
 import com.simtv.app.databinding.ActivityMainBinding
 import com.simtv.app.databinding.RowSettingBinding
 import com.simtv.app.model.Channel
@@ -55,6 +59,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -68,9 +73,14 @@ class MainActivity : AppCompatActivity() {
     private var channels: List<Channel> = emptyList()
     private var currentIndex = -1
     private var urlIndex = 0
+    private var urlOrder: List<Int> = emptyList()
     private var retryCount = 0
     private var hasRenderedCurrent = false
     private var currentStatusMeta = "正在连接…"
+    private var videoWidth = 0
+    private var videoHeight = 0
+
+    private val supports4k: Boolean by lazy { DeviceCapabilities.supports4k(this) }
 
     private var panelMode = PanelMode.NONE
     private var activeGroup = M3uParser.GROUP_CCTV
@@ -89,9 +99,9 @@ class MainActivity : AppCompatActivity() {
 
     private val versionName: String by lazy {
         try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.0"
         } catch (e: Exception) {
-            "1.0.0"
+            "1.1.0"
         }
     }
 
@@ -110,8 +120,13 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         repo = ChannelRepository(this)
+        // 之前保存的 4K 偏好如果在当前设备上不受支持（如换了电视/盒子），回退到 1080p
+        if (repo.quality == Quality.Q2160 && !supports4k) {
+            repo.quality = Quality.Q1080
+        }
         setupPlayer()
         setupChannelPanel()
+        setupPhoneGestures()
         startInitial()
     }
 
@@ -144,7 +159,11 @@ class MainActivity : AppCompatActivity() {
     // ---------------- 窗口与播放器 ----------------
 
     private fun setupWindow() {
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        requestedOrientation = if (BuildConfig.EDITION_PHONE) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         hideSystemBars()
@@ -194,6 +213,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 handleStreamFailure(describeError(error))
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoWidth = videoSize.width
+                videoHeight = videoSize.height
             }
         })
 
@@ -251,6 +275,7 @@ class MainActivity : AppCompatActivity() {
             player?.clearMediaItems()
             currentIndex = -1
             urlIndex = 0
+            urlOrder = emptyList()
             channels = emptyList()
             hideOsd()
             showStateLoading("正在加载频道列表…\n${source.name}")
@@ -324,12 +349,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyChannelsKeepPlaying(list: List<Channel>) {
         val curKey = channels.getOrNull(currentIndex)?.key
+        val keepUrl = currentUrl()
         if (panelMode == PanelMode.CHANNELS) closeChannelPanel()
         channels = list
         val idx = if (curKey != null) list.indexOfFirst { it.key == curKey } else -1
         if (idx >= 0) {
             currentIndex = idx
             val ch = list[idx]
+            urlOrder = Quality.orderIndices(ch, repo.quality)
+            val mapped = keepUrl?.let { u -> urlOrder.indexOfFirst { ch.urls.getOrNull(it) == u } } ?: -1
+            urlIndex = if (mapped >= 0) mapped else 0
             binding.osdNumber.text = "%03d".format(ch.number)
             binding.osdName.text = ch.name
             binding.osdMeta.text = "${ch.group} · $currentStatusMeta"
@@ -347,17 +376,27 @@ class MainActivity : AppCompatActivity() {
         urlIndex = 0
         retryCount = 0
         hasRenderedCurrent = false
+        urlOrder = Quality.orderIndices(channels[i], repo.quality)
         repo.lastChannelKey = channels[i].key
         startCurrentUrl()
         if (showOsd) showChannelOsd()
     }
 
+    private fun currentUrl(): String? {
+        val ch = channels.getOrNull(currentIndex) ?: return null
+        val idx = urlOrder.getOrNull(urlIndex) ?: return null
+        return ch.urls.getOrNull(idx)
+    }
+
     private fun startCurrentUrl() {
         val p = player ?: return
         val ch = channels.getOrNull(currentIndex) ?: return
-        val url = ch.urls.getOrNull(urlIndex) ?: return
+        if (urlOrder.isEmpty()) urlOrder = Quality.orderIndices(ch, repo.quality)
+        val url = currentUrl() ?: return
         retryToken++
         hasRenderedCurrent = false
+        videoWidth = 0
+        videoHeight = 0
         currentStatusMeta = "正在连接…"
         showStateConnecting(ch)
         updateStatusMeta("正在连接…")
@@ -391,12 +430,12 @@ class MainActivity : AppCompatActivity() {
     private fun handleStreamFailure(reason: String) {
         val ch = channels.getOrNull(currentIndex) ?: return
         if (player == null) return
-        if (urlIndex + 1 < ch.urls.size) {
+        if (urlIndex + 1 < urlOrder.size) {
             urlIndex++
             startCurrentUrl()
             return
         }
-        val tried = if (ch.urls.size > 1) "已尝试 ${ch.urls.size} 条线路 · " else ""
+        val tried = if (urlOrder.size > 1) "已尝试 ${urlOrder.size} 条线路 · " else ""
         if (retryCount < MAX_AUTO_RETRIES) {
             retryCount++
             val left = MAX_AUTO_RETRIES - retryCount + 1
@@ -426,8 +465,8 @@ class MainActivity : AppCompatActivity() {
         binding.stateTitle.text = "正在连接"
         val sub = StringBuilder()
         sub.append("%03d".format(ch.number)).append("  ").append(ch.name)
-        if (ch.urls.size > 1) {
-            sub.append("\n线路 ").append(urlIndex + 1).append(" / ").append(ch.urls.size)
+        if (urlOrder.size > 1) {
+            sub.append("\n线路 ").append(urlIndex + 1).append(" / ").append(urlOrder.size)
         }
         binding.stateSub.text = sub.toString()
         binding.stateHint.text = "请稍候…"
@@ -475,11 +514,16 @@ class MainActivity : AppCompatActivity() {
     private fun showInfoOsd() {
         val ch = channels.getOrNull(currentIndex) ?: return
         hideNumberOsd()
-        val line = "线路 ${urlIndex + 1}/${ch.urls.size}"
+        val line = StringBuilder()
+        line.append("线路 ").append(urlIndex + 1).append("/").append(urlOrder.size)
+        line.append(" · 清晰度 ").append(Quality.label(repo.quality))
+        if (videoWidth > 0 && videoHeight > 0) {
+            line.append(" · 画面 ").append(videoWidth).append("×").append(videoHeight)
+        }
         binding.channelOsd.visibility = View.VISIBLE
         binding.osdNumber.text = "%03d".format(ch.number)
         binding.osdName.text = ch.name
-        binding.osdMeta.text = "${ch.group} · $currentStatusMeta · $line\n${hostOf(ch.urls.getOrNull(urlIndex))}"
+        binding.osdMeta.text = "${ch.group} · $currentStatusMeta · $line\n${hostOf(currentUrl())}"
         showClock()
         scheduleOsdHide(6000)
     }
@@ -580,6 +624,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showVolumeOsd(percent: Int, muted: Boolean) {
+        showSliderOsd("音量", percent, muted)
+    }
+
+    private fun showSliderOsd(label: String, percent: Int, muted: Boolean) {
+        binding.sliderLabel.text = label
         binding.volumeOsd.visibility = View.VISIBLE
         binding.volumeBar.progress = percent.coerceIn(0, 100)
         binding.volumeText.text = if (muted) "静音" else percent.toString()
@@ -592,6 +641,113 @@ class MainActivity : AppCompatActivity() {
     private fun hideVolumeOsd() {
         volumeHideToken++
         binding.volumeOsd.visibility = View.GONE
+    }
+
+    // ---------------- 手机版触控手势 ----------------
+
+    private fun setupPhoneGestures() {
+        if (!BuildConfig.EDITION_PHONE) return
+        binding.panelSettingsButton.visibility = View.VISIBLE
+        binding.panelSettingsButton.setOnClickListener {
+            if (panelMode == PanelMode.CHANNELS) openSettings()
+        }
+        binding.panelHint.text = "点选频道播放  ·  上方「设置」  ·  返回关闭"
+        binding.settingsHint.text = "上下滑动列表  ·  点击确认  ·  返回关闭"
+        binding.root.setOnTouchListener(
+            PlaybackGestures(this, object : PlaybackGestures.Listener {
+                override fun isGestureEnabled(): Boolean = panelMode == PanelMode.NONE
+                override fun onSingleTap() = showInfoOsd()
+                override fun onDoubleTap() = showQualityDialog()
+                override fun onLongPress() = openChannelPanel()
+                override fun currentBrightness(): Float = phoneBrightness()
+                override fun onBrightnessDrag(base: Float, delta: Float) =
+                    applyPhoneBrightness(base, delta)
+                override fun currentVolumePercent(): Int = phoneVolumePercent()
+                override fun onVolumeDrag(basePercent: Int, deltaPercent: Int) =
+                    applyPhoneVolume(basePercent, deltaPercent)
+                override fun onChannelStep(step: Int) = nextChannel(step)
+            })
+        )
+    }
+
+    private fun phoneBrightness(): Float {
+        val fromWindow = window.attributes.screenBrightness
+        if (fromWindow >= 0f) return fromWindow
+        return try {
+            val system = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            (system / 255f).coerceIn(0.01f, 1f)
+        } catch (_: Exception) {
+            0.5f
+        }
+    }
+
+    private fun applyPhoneBrightness(base: Float, delta: Float) {
+        val target = (base + delta).coerceIn(0.01f, 1f)
+        try {
+            val lp = window.attributes
+            lp.screenBrightness = target
+            window.attributes = lp
+        } catch (_: Exception) {
+            return
+        }
+        showSliderOsd("亮度", (target * 100).roundToInt(), false)
+    }
+
+    private fun phoneVolumePercent(): Int {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val muted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                am.isStreamMute(AudioManager.STREAM_MUSIC)
+            if (muted) 0 else am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun applyPhoneVolume(basePercent: Int, deltaPercent: Int) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val target = (basePercent + deltaPercent).coerceIn(0, 100)
+            val steps = ((target * max + 50) / 100).coerceIn(0, max)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, steps, 0)
+            val muted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                am.isStreamMute(AudioManager.STREAM_MUSIC)
+            showSliderOsd("音量", if (muted) 0 else steps * 100 / max, muted)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showQualityDialog() {
+        if (channels.isEmpty()) return
+        val levels = Quality.SELECTABLE
+        val labels = levels.map { q ->
+            if (q == Quality.Q2160 && !supports4k) "4K（当前设备不支持）" else Quality.label(q)
+        }.toTypedArray()
+        val checked = levels.indexOf(repo.quality).coerceAtLeast(0)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("选择清晰度")
+            .setSingleChoiceItems(labels, checked) { d, which ->
+                val q = levels[which]
+                if (q == Quality.Q2160 && !supports4k) {
+                    Toast.makeText(this, "当前设备不支持 4K", Toast.LENGTH_SHORT).show()
+                    return@setSingleChoiceItems
+                }
+                d.dismiss()
+                selectQuality(q)
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
+        if (!supports4k) {
+            val pos = levels.indexOf(Quality.Q2160)
+            dialog.listView?.post {
+                val child = dialog.listView?.getChildAt(pos) ?: return@post
+                child.isEnabled = false
+                child.alpha = 0.4f
+            }
+        }
     }
 
     // ---------------- 数字键选台 ----------------
@@ -738,7 +894,34 @@ class MainActivity : AppCompatActivity() {
         val cur = repo.currentSource()
         binding.settingsCurrent.text = "当前：${cur.name} · ${channels.size} 个频道"
 
-        addSection("直播源（OK 切换并刷新）")
+        addSection("播放清晰度（优先匹配所选清晰度的线路）")
+        val selectedQuality = repo.quality
+        addSettingRow(
+            "720p",
+            "标清 · 省流量，优先选择 720p 线路",
+            if (selectedQuality == Quality.Q720) "使用中" else null
+        ) { selectQuality(Quality.Q720) }
+        addSettingRow(
+            "1080p",
+            "全高清 · 画质与流畅兼顾，优先选择 1080p 线路",
+            if (selectedQuality == Quality.Q1080) "使用中" else null
+        ) { selectQuality(Quality.Q1080) }
+        if (supports4k) {
+            addSettingRow(
+                "4K",
+                "超高清 · 优先选择 4K / 2160p 线路",
+                if (selectedQuality == Quality.Q2160) "使用中" else null
+            ) { selectQuality(Quality.Q2160) }
+        } else {
+            addSettingRow(
+                "4K",
+                "当前设备不支持 4K（屏幕输出或解码能力不满足）",
+                "不可用",
+                enabled = false
+            ) {}
+        }
+
+        addSection(if (BuildConfig.EDITION_PHONE) "直播源（点击切换并刷新）" else "直播源（OK 切换并刷新）")
         for (s in repo.allSources()) {
             val sub = if (s.url.startsWith("content://")) "本地文件" else s.url
             val badge = if (s.id == cur.id) "使用中" else null
@@ -748,7 +931,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         addSettingRow("添加自定义直播源…", "输入 M3U / M3U8 直播源地址", null) { showAddSourceDialog() }
-        addSettingRow("导入本地 M3U 文件…", "从电视本地存储选择 m3u / m3u8 文件", null) { pickLocalFile() }
+        addSettingRow("导入本地 M3U 文件…", "从本地存储选择 m3u / m3u8 文件", null) { pickLocalFile() }
         addSettingRow("重新加载当前直播源", cur.name, null) {
             closeSettings()
             showMessage("正在刷新频道列表…")
@@ -759,13 +942,26 @@ class MainActivity : AppCompatActivity() {
             addSettingRow("删除自定义直播源…", "共 ${customs.size} 个自定义源", null) { showDeleteSourceDialog() }
         }
 
-        addSection("遥控器操作说明")
-        addHelp("上 / 下键：切换上一个 / 下一个频道")
-        addHelp("左 / 右键：调节音量（静音键可静音）")
-        addHelp("数字键：直接输入频道号，稍候自动切换")
-        addHelp("OK 键：打开频道列表（列表内左右键切换分组）")
-        addHelp("菜单键：打开本设置页面")
-        addHelp("信息键：显示当前频道与线路信息")
+        if (BuildConfig.EDITION_PHONE) {
+            addSection("手机版手势操作说明")
+            addHelp("长按屏幕：打开频道列表")
+            addHelp("双击屏幕：选择清晰度（720p / 1080p / 4K）")
+            addHelp("单击屏幕：显示当前频道与线路信息")
+            addHelp("屏幕左侧上下滑：调节屏幕亮度")
+            addHelp("屏幕右侧上下滑：调节音量")
+            addHelp("屏幕中间上下滑：快捷换台（上滑下一台，下滑上一台）")
+            addHelp("频道列表上方「设置」：重新打开本页面")
+            addHelp("清晰度：720p / 1080p / 4K 三档，无对应线路时自动就近降级")
+        } else {
+            addSection("遥控器操作说明")
+            addHelp("上 / 下键：切换上一个 / 下一个频道")
+            addHelp("左 / 右键：调节音量（静音键可静音）")
+            addHelp("数字键：直接输入频道号，稍候自动切换")
+            addHelp("OK 键：打开频道列表（列表内左右键切换分组）")
+            addHelp("菜单键：打开本设置页面")
+            addHelp("信息键：显示当前频道、清晰度与线路信息")
+            addHelp("清晰度：720p / 1080p / 4K 三档，无对应线路时自动就近降级")
+        }
 
         addSection("关于")
         addHelp("模拟电视  v$versionName")
@@ -790,7 +986,13 @@ class MainActivity : AppCompatActivity() {
         binding.settingsRows.addView(tv)
     }
 
-    private fun addSettingRow(title: String, subtitle: String, badge: String?, onClick: () -> Unit) {
+    private fun addSettingRow(
+        title: String,
+        subtitle: String,
+        badge: String?,
+        enabled: Boolean = true,
+        onClick: () -> Unit
+    ) {
         val row = RowSettingBinding.inflate(layoutInflater, binding.settingsRows, false)
         row.rowTitle.text = title
         row.rowSub.text = subtitle
@@ -800,8 +1002,36 @@ class MainActivity : AppCompatActivity() {
         } else {
             row.rowBadge.visibility = View.GONE
         }
-        row.root.setOnClickListener { onClick() }
+        if (enabled) {
+            row.root.setOnClickListener { onClick() }
+        } else {
+            row.root.isFocusable = false
+            row.root.isClickable = false
+            row.root.alpha = 0.45f
+        }
         binding.settingsRows.addView(row.root)
+    }
+
+    private fun selectQuality(height: Int) {
+        if (height == Quality.Q2160 && !supports4k) {
+            showMessage("当前设备不支持 4K")
+            return
+        }
+        val same = repo.quality == height
+        closeSettings()
+        if (same) {
+            showMessage("当前已是 ${Quality.label(height)}")
+            return
+        }
+        repo.quality = height
+        val ch = channels.getOrNull(currentIndex)
+        if (ch != null) {
+            urlOrder = Quality.orderIndices(ch, height)
+            urlIndex = 0
+            retryCount = 0
+            startCurrentUrl()
+        }
+        showMessage("清晰度已切换为 ${Quality.label(height)}")
     }
 
     private fun openSettings() {

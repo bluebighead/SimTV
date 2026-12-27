@@ -1,6 +1,7 @@
 package com.simtv.app
 
 import com.simtv.app.data.M3uParser
+import com.simtv.app.data.Quality
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -131,5 +132,36 @@ class M3uParserTest {
         assertEquals(listOf("CCTV1", "CCTV-4 中文国际", "CCTV-16 4K", "CCTV-4K"), cctv.map { it.name })
         assertEquals(listOf("http://a/1.m3u8", "http://a/1b.m3u8", "http://a/1c.m3u8"), cctv[0].urls)
         assertEquals(listOf("http://a/16-4k.m3u8", "http://a/16.m3u8"), cctv[2].urls)
+    }
+
+    @Test
+    fun attachesQualityHintsToMergedUrls() {
+        val text = """
+            #EXTM3U
+            #EXTINF:-1 group-title="央视台",CCTV-1 综合
+            http://a/1-unk.m3u8
+            #EXTINF:-1 group-title="央视台",CCTV-1 综合 (1080p)
+            http://a/1-1080.m3u8
+            #EXTINF:-1 group-title="央视台",CCTV-1 综合 (720p)
+            http://a/1-720.m3u8
+            #EXTINF:-1 group-title="央视台" resolution="3840x2160",CCTV-1 综合
+            http://a/1-4k.m3u8
+            #EXTINF:-1 group-title="央视台",CCTV-1 综合 (720p)
+            http://a/1-unk.m3u8
+            #EXTINF:-1 group-title="卫视台",湖南卫视 HD
+            http://a/hnws.m3u8
+        """.trimIndent()
+        val list = M3uParser.parse(text)
+        val cctv = list.first { it.group == "央视" }
+        assertEquals(
+            listOf("http://a/1-unk.m3u8", "http://a/1-1080.m3u8", "http://a/1-720.m3u8", "http://a/1-4k.m3u8"),
+            cctv.urls
+        )
+        // 首次出现时无清晰度线索的地址，后续重复出现带标签时补全为 720p
+        assertEquals(
+            listOf(Quality.Q720, Quality.Q1080, Quality.Q720, Quality.Q2160),
+            cctv.qualities
+        )
+        assertEquals(listOf(Quality.Q720), list.first { it.group == "卫视" }.qualities)
     }
 }

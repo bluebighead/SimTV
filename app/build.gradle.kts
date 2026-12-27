@@ -11,8 +11,23 @@ android {
         applicationId = "com.simtv.app"
         minSdk = 23
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("tv") {
+            dimension = "edition"
+            resValue("string", "app_name", "模拟电视 TV")
+            buildConfigField("boolean", "EDITION_PHONE", "false")
+        }
+        create("phone") {
+            dimension = "edition"
+            applicationIdSuffix = ".phone"
+            resValue("string", "app_name", "模拟电视 手机版")
+            buildConfigField("boolean", "EDITION_PHONE", "true")
+        }
     }
 
     signingConfigs {
@@ -44,7 +59,21 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
+}
+
+// 将两个版本的正式包复制到项目根目录 apk/ 下，分别命名为 SimTV-TV / SimTV-android
+val exportReleaseApks by tasks.registering(Copy::class) {
+    dependsOn("assembleTvRelease", "assemblePhoneRelease")
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(layout.buildDirectory.file("outputs/apk/tv/release/app-tv-release.apk")) {
+        rename { "SimTV-TV-v1.1.0.apk" }
+    }
+    from(layout.buildDirectory.file("outputs/apk/phone/release/app-phone-release.apk")) {
+        rename { "SimTV-android-v1.1.0.apk" }
+    }
+    into(rootProject.layout.projectDirectory.dir("apk"))
 }
 
 dependencies {

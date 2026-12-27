@@ -7,6 +7,7 @@ import com.simtv.app.model.Channel
  * 规则：
  *  - 仅保留 央视 / 卫视 两类频道，其他（广西、地方台等）直接忽略；
  *  - 同名频道（忽略清晰度后缀）自动合并，多个地址作为备用线路；
+ *  - 每条线路附带清晰度线索（来自名称标签、分辨率属性或地址路径），供清晰度选项匹配；
  *  - 央视按 CCTV 序号排序，卫视保持播放列表顺序；
  *  - 自动分配 1..N 的频道号。
  */
@@ -27,11 +28,13 @@ object M3uParser {
     private val KEY_SEPARATOR_REGEX = Regex("""[\s\-_·]+""")
     private val CCTV_REGEX = Regex("""CCTV[\s\-_]?(\d+)(\+|K)?""", RegexOption.IGNORE_CASE)
 
+    private class UrlItem(val url: String, val quality: Int)
+
     private class Entry(
         val name: String,
         val rawGroup: String,
         val logo: String?,
-        val urls: MutableList<String>,
+        val urls: MutableList<UrlItem>,
         val order: Int
     )
 
@@ -40,6 +43,7 @@ object M3uParser {
         var pendingName: String? = null
         var pendingGroup = ""
         var pendingLogo: String? = null
+        var pendingQuality = Quality.UNKNOWN
         var order = 0
 
         for (raw in text.lineSequence()) {
@@ -49,12 +53,14 @@ object M3uParser {
                 val sep = findAttrSeparator(line)
                 if (sep < 0) {
                     pendingName = null
+                    pendingQuality = Quality.UNKNOWN
                     continue
                 }
                 val attrPart = line.substring(0, sep)
                 val rawName = line.substring(sep + 1).trim()
                 if (rawName.isEmpty() || rawName.contains("geo-blocked", ignoreCase = true)) {
                     pendingName = null
+                    pendingQuality = Quality.UNKNOWN
                     continue
                 }
                 val attrs = HashMap<String, String>()
@@ -64,29 +70,52 @@ object M3uParser {
                 val cleaned = cleanName(rawName)
                 if (cleaned.isEmpty()) {
                     pendingName = null
+                    pendingQuality = Quality.UNKNOWN
                     continue
                 }
                 pendingName = cleaned
                 pendingGroup = attrs["group-title"] ?: ""
                 pendingLogo = attrs["tvg-logo"]?.takeIf { it.isNotBlank() }
+                val resAttr = attrs["resolution"] ?: attrs["tvg-resolution"]
+                pendingQuality = Quality.fromText(resAttr).takeIf { it != Quality.UNKNOWN }
+                    ?: Quality.fromText(rawName)
             } else if (line.startsWith("#")) {
                 // #EXTM3U / #EXTVLCOPT / #KODIPROP / #EXTGRP 等指令行，跳过
                 continue
             } else {
                 val name = pendingName ?: continue
                 pendingName = null
+                val lineQuality = pendingQuality
+                pendingQuality = Quality.UNKNOWN
                 val urls = splitUrls(line)
                 if (urls.isEmpty()) continue
+                val items = urls.map { u ->
+                    UrlItem(u, lineQuality.takeIf { it != Quality.UNKNOWN } ?: Quality.fromUrl(u))
+                }
                 val key = normalizeKey(name)
                 val existing = entries[key]
                 if (existing != null) {
-                    for (u in urls) {
-                        if (existing.urls.size < MAX_URLS_PER_CHANNEL && !existing.urls.contains(u)) {
-                            existing.urls.add(u)
+                    for (item in items) {
+                        val same = existing.urls.indexOfFirst { it.url == item.url }
+                        if (same >= 0) {
+                            // 同一地址重复出现时，用更明确的清晰度线索补全先前缺失的标签
+                            if (existing.urls[same].quality == Quality.UNKNOWN &&
+                                item.quality != Quality.UNKNOWN
+                            ) {
+                                existing.urls[same] = item
+                            }
+                        } else if (existing.urls.size < MAX_URLS_PER_CHANNEL) {
+                            existing.urls.add(item)
                         }
                     }
                 } else {
-                    entries[key] = Entry(name, pendingGroup, pendingLogo, urls.toMutableList(), order++)
+                    entries[key] = Entry(
+                        name,
+                        pendingGroup,
+                        pendingLogo,
+                        items.take(MAX_URLS_PER_CHANNEL).toMutableList(),
+                        order++
+                    )
                 }
             }
         }
@@ -109,8 +138,9 @@ object M3uParser {
                         number = result.size + 1,
                         name = e.name,
                         group = g,
-                        urls = e.urls.toList(),
-                        logo = e.logo
+                        urls = e.urls.map { it.url },
+                        logo = e.logo,
+                        qualities = e.urls.map { it.quality }
                     )
                 )
             }
